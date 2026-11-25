@@ -23,6 +23,8 @@ enum UsageAccountIdentity {
             // Servers only log the default account.
             let account = jsonObject(at: ClaudeAccount.default.configFile)?["oauthAccount"]
             accountID = (account as? [String: Any])?["accountUuid"] as? String
+        case .antigravity:
+            accountID = nil
         }
         guard let accountID, !accountID.isEmpty else { return nil }
         return hash(provider: provider, accountID: accountID)
@@ -270,17 +272,20 @@ enum ServerUsageLog {
         let error: LocalizedError? = switch (code, provider) {
         case ("authenticationFailed", .codex): CodexClientError.authenticationFailed
         case ("authenticationFailed", .claude): ClaudeClientError.authenticationFailed
+        case ("authenticationFailed", .antigravity): AntigravityClientError.notAuthenticated
         case ("timedOut", .codex): CodexClientError.timedOut
         case ("timedOut", .claude): ClaudeClientError.timedOut
         case ("connectionFailed", .codex): CodexClientError.connectionFailed
         case ("connectionFailed", .claude): ClaudeClientError.connectionFailed
         case ("mainLimitMissing", .codex): CodexClientError.mainLimitMissing
         case ("mainLimitMissing", .claude): ClaudeClientError.mainLimitMissing
+        case ("mainLimitMissing", .antigravity): AntigravityClientError.mainLimitMissing
         case ("serviceUnavailable", _): ClaudeClientError.serviceUnavailable
         case ("rateLimited", _): ClaudeClientError.rateLimited
         case ("requestFailed", _): ClaudeClientError.requestFailed
         case (_, .codex): CodexClientError.invalidResponse
         case (_, .claude): ClaudeClientError.invalidResponse
+        case (_, .antigravity): AntigravityClientError.invalidCache
         }
         return error?.errorDescription ?? code
     }

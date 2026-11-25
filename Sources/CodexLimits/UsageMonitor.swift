@@ -56,8 +56,8 @@ final class UsageMonitor: ObservableObject {
     /// Always the default account for Codex.
     let claudeAccount: ClaudeAccount
     /// SSH hosts are signed in to the default account, so server logging and remote
-    /// sessions only apply to it.
-    var usesServers: Bool { claudeAccount.isDefault }
+    /// sessions only apply to it. Antigravity reads T3 Code's local cache only.
+    var usesServers: Bool { provider != .antigravity && claudeAccount.isDefault }
     private let stateKey: String
     private let historySyncBookmarkKey: String
     private let history: UsageHistory
@@ -122,6 +122,7 @@ final class UsageMonitor: ObservableObject {
         client = switch provider {
         case .codex: CodexClient()
         case .claude: ClaudeClient(account: claudeAccount, lastSnapshot: fetchedSnapshot)
+        case .antigravity: AntigravityClient()
         }
 
         let installationID: String
@@ -564,7 +565,8 @@ final class UsageMonitor: ObservableObject {
             let newSnapshot = try await fetchTask.value
             usageReadFailed = false
             lastUsageReadAt = Date()
-            if let fiveHourWindow = UsageLimitWindow.fiveHour.reading(in: newSnapshot)?.window {
+            if let fiveHourWindow = UsageLimitWindow.fiveHour.reading(in: newSnapshot)?.window,
+               fiveHourWindow.hasResetTime {
                 let recordedState = await history.record(UsageSample(
                     observedAt: newSnapshot.fetchedAt,
                     remainingPercent: fiveHourWindow.remainingPercent,
@@ -587,7 +589,8 @@ final class UsageMonitor: ObservableObject {
             let displayedSamples = window.durationMinutes == UsageLimitWindow.weekly.durationMinutes
                 ? weeklySamples
                 : fiveHourSamples
-            guard displayedSamples.contains(sample)
+            guard !window.hasResetTime
+                    || displayedSamples.contains(sample)
                     || displayedSamples.last?.remainingPercent == sample.remainingPercent else {
                 logger.info(
                     "Recorded pending remaining percentage increase to \(window.remainingPercent, privacy: .public); reset timestamp \(window.resetsAt.timeIntervalSince1970, privacy: .public)"
@@ -845,7 +848,7 @@ final class UsageMonitor: ObservableObject {
     }
 
     private func recordWeeklySample(from snapshot: UsageSnapshot) async {
-        guard let window = Self.weeklyWindow(in: snapshot) else { return }
+        guard let window = Self.weeklyWindow(in: snapshot), window.hasResetTime else { return }
         let sample = UsageSample(
             observedAt: snapshot.fetchedAt,
             remainingPercent: window.remainingPercent,
@@ -1021,6 +1024,8 @@ final class UsageMonitor: ObservableObject {
             try await ClaudeActivityReader.loadIntervals(
                 account: claudeAccount, since: since, now: now, includesSubagents: includesSubagents
             )
+        case .antigravity:
+            try await AntigravityActivityReader.loadIntervals(since: since, now: now)
         }
         guard usesServers, defaults.bool(forKey: Self.remoteSessionsEnabledKey) else {
             remoteActivityErrorMessage = nil
@@ -1131,6 +1136,10 @@ final class UsageMonitor: ObservableObject {
         guard let previous, Set(previous.keys) == Set(current.keys) else { return true }
         return current.contains { id, window in
             guard let oldWindow = previous[id] else { return true }
+            if window.hasResetTime != oldWindow.hasResetTime { return true }
+            if !window.hasResetTime {
+                return window.remainingPercent != oldWindow.remainingPercent
+            }
             return window.remainingPercent != oldWindow.remainingPercent
                 || !UsageReadingValidation.isSameWindow(
                     resetsAt: window.resetsAt,

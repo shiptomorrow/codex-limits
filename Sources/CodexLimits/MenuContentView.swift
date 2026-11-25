@@ -20,16 +20,17 @@ struct MenuContentView: View {
     @ViewState private var chartMode: ChartMode = .usage
     @ViewState private var usageWindowOffset = 0
     @ObservedObject private var claudeAccounts = ClaudeAccountStore.shared
+    @ObservedObject private var sources = UsageSourcesStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Outside the dashboard so an account that can't be read can still be switched away from.
-            if monitor.provider == .claude, claudeAccounts.options.count > 1 {
-                ClaudeAccountSegmentedControl(
-                    selection: monitor.claudeAccount,
-                    options: claudeAccounts.options
+            // Outside the dashboard so an account or service that can't be read can still be switched away from.
+            if sources.enabledOptions.count > 1 {
+                UsageSourceSegmentedControl(
+                    selection: UsageSourceSelection(monitor: monitor),
+                    options: sources.enabledOptions
                 )
-                .accessibilityLabel("Claude account")
+                .accessibilityLabel("Usage source")
             }
             Group {
                 if let snapshot = monitor.snapshot, let forecast = monitor.forecast {
@@ -44,9 +45,7 @@ struct MenuContentView: View {
         // The app delegate swaps the monitor in place when switching, so the popover keeps its layout.
         .task(id: ObjectIdentifier(monitor)) {
             usageWindowOffset = 0
-            if monitor.provider == .claude {
-                await claudeAccounts.reload()
-            }
+            await claudeAccounts.reload()
             await monitor.refresh()
         }
         .environment(\.locale, Locale(identifier: "en_US"))
@@ -298,11 +297,16 @@ struct MenuContentView: View {
                             Text("Reset in")
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 0)
-                            Text(countdownText(
-                                until: snapshot.mainLimit.window.resetsAt,
-                                now: context.date
-                            ))
+                            if snapshot.mainLimit.window.hasResetTime {
+                                Text(countdownText(
+                                    until: snapshot.mainLimit.window.resetsAt,
+                                    now: context.date
+                                ))
                                 .lineLimit(1)
+                            } else {
+                                Text("—")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -323,8 +327,10 @@ struct MenuContentView: View {
                             Spacer()
                             Text("\(Int(displayedPercent(limit.window.remainingPercent).rounded()))%")
                                 .monospacedDigit()
-                            Text(countdownText(until: limit.window.resetsAt, now: context.date))
-                                .foregroundStyle(.secondary)
+                            if limit.window.hasResetTime {
+                                Text(countdownText(until: limit.window.resetsAt, now: context.date))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .font(.caption)
                     }
@@ -2231,29 +2237,78 @@ struct SettingsView: View {
     @AppStorage(OtherLimitPreferences.hideCodex53SparkKey) private var hideCodex53Spark = true
     @AppStorage(StatusItemPreferences.spacingKey) private var menuBarSpacing = 4.0
     @AppStorage(StatusItemPreferences.showsIconKey) private var showsMenuBarIcon = true
-    @AppStorage(StatusItemPreferences.showsBothClaudeAccountsKey) private var showsBothClaudeAccounts = true
+    @AppStorage(UsageSourcePreferences.showsAllInMenuBarKey) private var showsAllInMenuBar = UsageSourcePreferences.showsAllInMenuBar
     @AppStorage(LoginItem.preferenceKey) private var launchAtLogin = true
     @AppStorage(UsageMonitor.remoteSessionsEnabledKey) private var remoteSessionsEnabled = false
-    @AppStorage(UsageProvider.preferenceKey) private var provider = UsageProvider.codex
     @ViewState private var loginItemError: String?
     @ViewState private var isResetHistoryConfirmationPresented = false
     @ViewState private var availableSSHProfiles: [String] = []
     @ViewState private var selectedSSHProfiles: Set<String> = []
     @ViewState private var selectedUsageLogProfiles: Set<String> = []
     @ObservedObject private var claudeAccounts = ClaudeAccountStore.shared
+    @ObservedObject private var sources = UsageSourcesStore.shared
+
+    private var activeSelection: UsageSourceSelection {
+        UsageSourceSelection(monitor: monitor)
+    }
+
+    private var activeSourceLabel: String {
+        sources.orderedOptions.first { $0.selection == activeSelection }?.label
+            ?? monitor.provider.displayName
+    }
 
     var body: some View {
         Form {
-            Picker("Service", selection: $provider) {
-                ForEach(UsageProvider.allCases) { provider in
-                    Text(provider.displayName).tag(provider)
-                }
-            }
-            .help("Choose which subscription's limits to track. Each service keeps its own history.")
+            Section {
+                ForEach(Array(sources.orderedOptions.enumerated()), id: \.element.id) { index, option in
+                    let isEnabled = sources.enabledIDs.contains(option.id)
+                    let isLastEnabled = isEnabled && sources.enabledOptions.count <= 1
+                    HStack(spacing: 8) {
+                        Toggle(isOn: Binding(
+                            get: { isEnabled },
+                            set: { sources.setEnabled($0, for: option.selection) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(option.label)
+                                Text(option.help)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .disabled(isLastEnabled)
+                        Spacer(minLength: 8)
+                        HStack(spacing: 4) {
+                            Button {
+                                sources.move(option.selection, by: -1)
+                            } label: {
+                                Image(systemName: "chevron.up")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(index == 0)
+                            .help("Move left in the menu bar and popover")
+                            .accessibilityLabel("Move \(option.label) up")
 
-            if monitor.provider == .claude, claudeAccounts.options.count > 1 {
-                ClaudeAccountPicker(selection: monitor.claudeAccount, options: claudeAccounts.options)
-                    .help("Choose which Claude Code sign-in to track. Each account keeps its own history.")
+                            Button {
+                                sources.move(option.selection, by: 1)
+                            } label: {
+                                Image(systemName: "chevron.down")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(index == sources.orderedOptions.count - 1)
+                            .help("Move right in the menu bar and popover")
+                            .accessibilityLabel("Move \(option.label) down")
+                        }
+                        .controlSize(.small)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Sources")
+            } footer: {
+                Text("Enabled sources appear in the popover switch and, when side-by-side is on, in the menu bar in this left-to-right order. Each source keeps its own history.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Toggle("Launch at login", isOn: Binding(
@@ -2275,9 +2330,9 @@ struct SettingsView: View {
                 Toggle("Show icon", isOn: $showsMenuBarIcon)
                 Toggle("Show used percentage", isOn: $showsUsedPercentage)
                     .help("Show percentage used instead of percentage remaining")
-                if monitor.provider == .claude, claudeAccounts.options.count == 2 {
-                    Toggle("Show both accounts", isOn: $showsBothClaudeAccounts)
-                        .help("Show both Claude accounts’ percentages, left to right as in the popover’s account switch")
+                if sources.enabledOptions.count > 1 {
+                    Toggle("Show all enabled sources", isOn: $showsAllInMenuBar)
+                        .help("Show every enabled source’s percentage side by side, left to right in the order above")
                 }
             }
 
@@ -2291,6 +2346,10 @@ struct SettingsView: View {
                 }
                 if TimeInterval(refreshIntervalSeconds) < monitor.minimumRefreshInterval {
                     Text("\(monitor.provider.displayName) usage is checked at most \(ServerUsageLog.describe(monitor.minimumRefreshInterval)) to stay under its rate limit.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if sources.enabledOptions.contains(where: { $0.selection.provider == .antigravity }) {
+                    Text("Antigravity reads usage locally from T3 Code’s cache without making network requests.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -2378,12 +2437,28 @@ struct SettingsView: View {
                 Toggle("Show green target label on hover", isOn: $showsTargetHoverLabel)
                     .help("Show the target percentage at the cursor when the usage and target lines differ by more than 10 percentage points")
 
-                if monitor.provider == .codex {
+                if sources.enabledOptions.contains(where: { $0.selection.provider == .codex }) {
                     Toggle("Hide 5.3-Spark limit", isOn: $hideCodex53Spark)
                 }
             }
 
-            if !monitor.usesServers {
+            if sources.enabledOptions.count > 1 {
+                Section("Per-source settings") {
+                    Picker("Source", selection: Binding(
+                        get: { activeSelection },
+                        set: { UsageSourceSelection.select($0) }
+                    )) {
+                        ForEach(sources.enabledOptions) { option in
+                            Text(option.label).tag(option.selection)
+                        }
+                    }
+                    .help("Choose which enabled source’s server and history settings to configure below")
+                }
+            }
+
+            if monitor.provider == .antigravity {
+                EmptyView()
+            } else if !monitor.usesServers {
                 Section("Servers") {
                     Text("Remote sessions and server usage logging are only available for the default Claude account (~/.claude).")
                         .font(.caption)
@@ -2458,7 +2533,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("History sync") {
+            Section(sources.enabledOptions.count > 1 ? "History sync · \(activeSourceLabel)" : "History sync") {
                 Text("Keep usage history in a folder available on your other Macs.")
                     .foregroundStyle(.secondary)
 
@@ -2486,9 +2561,12 @@ struct SettingsView: View {
         .padding()
         .frame(width: 400, height: 700)
         .onAppear(perform: loadSSHProfiles)
-        .task(id: monitor.provider) {
-            guard monitor.provider == .claude else { return }
+        .onChange(of: activeSelection) { _, _ in
+            loadSSHProfiles()
+        }
+        .task {
             await claudeAccounts.reload()
+            sources.refresh()
         }
         .alert(
             "Delete usage history?",
@@ -2652,10 +2730,10 @@ struct ClaudeAccountPicker: View {
     }
 }
 
-/// The popover's account switch. It switches on mouse-down rather than on release.
-private struct ClaudeAccountSegmentedControl: NSViewRepresentable {
-    var selection: ClaudeAccount
-    var options: [ClaudeAccountOption]
+/// The popover's source switch. It switches on mouse-down rather than on release.
+private struct UsageSourceSegmentedControl: NSViewRepresentable {
+    var selection: UsageSourceSelection
+    var options: [UsageSourceOption]
 
     func makeNSView(context: Context) -> PressSegmentedControl {
         let control = PressSegmentedControl()
@@ -2669,12 +2747,13 @@ private struct ClaudeAccountSegmentedControl: NSViewRepresentable {
 
     func updateNSView(_ control: PressSegmentedControl, context: Context) {
         context.coordinator.parent = self
+        control.controlSize = options.count >= 4 ? .small : .regular
         control.segmentCount = options.count
         for (index, option) in options.enumerated() {
             control.setLabel(option.label, forSegment: index)
             control.setToolTip(option.help, forSegment: index)
         }
-        control.selectedSegment = options.firstIndex { $0.account == selection } ?? -1
+        control.selectedSegment = options.firstIndex { $0.selection == selection } ?? -1
     }
 
     func makeCoordinator() -> Coordinator {
@@ -2682,15 +2761,15 @@ private struct ClaudeAccountSegmentedControl: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject {
-        var parent: ClaudeAccountSegmentedControl
+        var parent: UsageSourceSegmentedControl
 
-        init(parent: ClaudeAccountSegmentedControl) {
+        init(parent: UsageSourceSegmentedControl) {
             self.parent = parent
         }
 
         @objc func selectionChanged(_ control: NSSegmentedControl) {
             guard parent.options.indices.contains(control.selectedSegment) else { return }
-            ClaudeAccount.select(parent.options[control.selectedSegment].account)
+            UsageSourceSelection.select(parent.options[control.selectedSegment].selection)
         }
     }
 }

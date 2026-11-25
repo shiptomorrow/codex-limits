@@ -50,17 +50,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         self.statusItem = statusItem
         statusIcon = image
-        preloadClaudeAccounts()
+        ensureActiveSourceIsEnabled()
+        preloadSources()
         attachMonitor()
         updateCompanionMonitors()
 
-        accountsCancellable = ClaudeAccountStore.shared.$options
+        accountsCancellable = UsageSourcesStore.shared.$enabledOptions
             .dropFirst()
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.preloadClaudeAccounts()
-                self?.updateCompanionMonitors()
+                guard let self else { return }
+                self.ensureActiveSourceIsEnabled()
+                self.preloadSources()
+                self.updateCompanionMonitors()
+                self.updateSettingsTitle()
             }
 
         providerCancellable = NotificationCenter.default
@@ -79,9 +83,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] presentation in
-                self?.updateCompanionMonitors()
-                self?.updateStatusItem(presentation: presentation)
+                guard let self else { return }
+                self.syncLimitWindow(presentation.limitWindow)
+                self.ensureActiveSourceIsEnabled()
+                self.preloadSources()
+                self.updateCompanionMonitors()
+                self.updateStatusItem(presentation: presentation)
             }
+    }
+
+    private func ensureActiveSourceIsEnabled() {
+        let enabled = UsageSourcesStore.shared.enabledOptions.map(\.selection)
+        guard !enabled.isEmpty else { return }
+        let current = UsageSourceSelection(monitor: monitor)
+        guard !enabled.contains(current), let first = enabled.first else { return }
+        UsageSourceSelection.select(first)
+        switchSource(to: first)
     }
 
     private func switchSource(to selection: UsageSourceSelection) {
@@ -91,39 +108,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         monitors[current] = monitor
         if let existing = monitors.removeValue(forKey: selection) {
             monitor = existing
+            monitor.selectLimitWindow(UsageLimitWindow.current)
             monitor.resume()
         } else {
             monitor = UsageMonitor(provider: selection.provider, claudeAccount: selection.claudeAccount)
         }
-        preloadClaudeAccounts()
+        preloadSources()
         attachMonitor()
         updateCompanionMonitors()
     }
 
-    /// The two Claude accounts the menu bar shows side by side, ordered like the popover's
-    /// account switch, or nil when it shows only the current account.
-    private var menuBarAccounts: [UsageMonitor]? {
-        guard monitor.provider == .claude, StatusItemPreferences.showsBothClaudeAccounts else { return nil }
-        let options = ClaudeAccountStore.shared.options
-        guard options.count == 2 else { return nil }
-        let shown = options.compactMap { option in
-            option.account == monitor.claudeAccount
-                ? monitor
-                : monitors[UsageSourceSelection(provider: .claude, claudeAccount: option.account)]
+    private func syncLimitWindow(_ window: UsageLimitWindow) {
+        monitor.selectLimitWindow(window)
+        for other in monitors.values {
+            other.selectLimitWindow(window)
         }
-        return shown.count == 2 ? shown : nil
     }
 
-    /// Keeps checking the other account while the menu bar shows it, and pauses every other
+    private func updateSettingsTitle() {
+        let enabled = UsageSourcesStore.shared.enabledOptions
+        settingsWindow?.title = enabled.count > 1
+            ? "Codex Limits Settings"
+            : "\(monitor.provider.displayName) Limits Settings"
+    }
+
+    /// Sources the menu bar shows side by side, ordered like the popover's switcher,
+    /// or nil when it shows only the current monitor.
+    private var menuBarMonitors: [UsageMonitor]? {
+        guard let sources = UsageSourceOption.menuBarSources(
+            enabled: UsageSourcesStore.shared.enabledOptions,
+            showsAllEnabled: UsageSourcePreferences.showsAllInMenuBar
+        ) else { return nil }
+        let current = UsageSourceSelection(monitor: monitor)
+        let shown = sources.compactMap { source in
+            source == current ? monitor : monitors[source]
+        }
+        return shown.count == sources.count ? shown : nil
+    }
+
+    /// Keeps checking companion monitors while the menu bar shows them, and pauses every other
     /// monitor that isn't on screen.
     private func updateCompanionMonitors() {
-        let shown = menuBarAccounts.map { Set($0.map(ObjectIdentifier.init)) } ?? []
+        let shown = menuBarMonitors.map { Set($0.map(ObjectIdentifier.init)) } ?? []
         companionCancellables = []
         for other in monitors.values {
             guard shown.contains(ObjectIdentifier(other)) else {
                 other.pause()
                 continue
             }
+            other.selectLimitWindow(UsageLimitWindow.current)
             other.resume()
             companionCancellables.append(
                 other.$snapshot
@@ -136,16 +169,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updateStatusItem()
     }
 
-    /// Loads the other Claude accounts paused, from their saved readings and without
-    /// requests, so the first switch is instant and the menu bar item is sized for them.
-    private func preloadClaudeAccounts() {
-        guard monitor.provider == .claude else { return }
-        for option in ClaudeAccountStore.shared.options where option.account != monitor.claudeAccount {
-            let selection = UsageSourceSelection(provider: .claude, claudeAccount: option.account)
-            guard monitors[selection] == nil else { continue }
-            let preloaded = UsageMonitor(provider: .claude, claudeAccount: option.account)
+    /// Loads enabled sibling monitors paused, from their saved readings and without
+    /// requests, so switching is instant and companion menu bar items are ready.
+    private func preloadSources() {
+        let current = UsageSourceSelection(monitor: monitor)
+        for option in UsageSourcesStore.shared.enabledOptions where option.selection != current {
+            guard monitors[option.selection] == nil else { continue }
+            let preloaded = UsageMonitor(
+                provider: option.selection.provider,
+                claudeAccount: option.selection.claudeAccount
+            )
             preloaded.pause()
-            monitors[selection] = preloaded
+            monitors[option.selection] = preloaded
         }
     }
 
@@ -163,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         (settingsWindow?.contentViewController as? NSHostingController<SettingsView>)?
             .rootView = SettingsView(monitor: monitor)
-        settingsWindow?.title = "\(monitor.provider.displayName) Limits Settings"
+        updateSettingsTitle()
 
         snapshotCancellable = monitor.$snapshot
             .receive(on: RunLoop.main)
@@ -275,9 +310,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem?.button else { return }
         let title: String
         let titleWidth: CGFloat
-        if let accounts = menuBarAccounts {
-            // Both accounts stay in place whichever one is current.
-            title = accounts.map(\.menuBarText).joined(separator: " | ")
+        if let shownMonitors = menuBarMonitors {
+            // Side-by-side sources stay in place whichever one is currently open in the popover.
+            title = shownMonitors.map(\.menuBarText).joined(separator: " | ")
             titleWidth = 0
         } else {
             title = monitor.menuBarText
@@ -299,12 +334,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if settingsWindow == nil {
             let controller = NSHostingController(rootView: SettingsView(monitor: monitor))
             let window = NSWindow(contentViewController: controller)
-            window.title = "\(monitor.provider.displayName) Limits Settings"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 380, height: 600))
+            window.setContentSize(NSSize(width: 400, height: 680))
             window.center()
             settingsWindow = window
+            updateSettingsTitle()
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -359,6 +394,7 @@ enum StatusItemPreferences {
     static let spacingKey = "menuBarIconTextSpacing"
     static let showsIconKey = "menuBarShowsIcon"
     static let showsBothClaudeAccountsKey = "menuBarShowsBothClaudeAccounts"
+    static let showsAntigravityAlongsideClaudeKey = "menuBarShowsAntigravityAlongsideClaude"
 
     static var spacing: CGFloat {
         let defaults = UserDefaults.standard
@@ -378,20 +414,34 @@ enum StatusItemPreferences {
         guard defaults.object(forKey: showsBothClaudeAccountsKey) != nil else { return true }
         return defaults.bool(forKey: showsBothClaudeAccountsKey)
     }
+
+    /// Applies when T3 Code's Antigravity cache is present alongside Claude.
+    static var showsAntigravityAlongsideClaude: Bool {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: showsAntigravityAlongsideClaudeKey) != nil else { return true }
+        return defaults.bool(forKey: showsAntigravityAlongsideClaudeKey)
+    }
 }
 
 private struct StatusItemPresentation: Equatable {
     let spacing: CGFloat
     let showsIcon: Bool
     let showsUsedPercentage: Bool
-    let showsBothClaudeAccounts: Bool
+    let showsAllInMenuBar: Bool
+    let enabledSourceIDs: [String]
+    let orderSourceIDs: [String]
+    let limitWindow: UsageLimitWindow
 
     static var current: Self {
-        Self(
+        let defaults = UserDefaults.standard
+        return Self(
             spacing: StatusItemPreferences.spacing,
             showsIcon: StatusItemPreferences.showsIcon,
             showsUsedPercentage: UsagePercentageDisplay.showsUsed,
-            showsBothClaudeAccounts: StatusItemPreferences.showsBothClaudeAccounts
+            showsAllInMenuBar: UsageSourcePreferences.showsAllInMenuBar,
+            enabledSourceIDs: defaults.stringArray(forKey: UsageSourcePreferences.enabledIDsKey) ?? [],
+            orderSourceIDs: defaults.stringArray(forKey: UsageSourcePreferences.orderIDsKey) ?? [],
+            limitWindow: UsageLimitWindow.current
         )
     }
 }
@@ -450,28 +500,5 @@ private enum StatusItemImage {
         result.isTemplate = true
         result.accessibilityDescription = "Usage \(title)"
         return result
-    }
-}
-
-/// The service and, for Claude, the account the menu bar item tracks.
-private struct UsageSourceSelection: Hashable {
-    let provider: UsageProvider
-    let claudeAccount: ClaudeAccount
-
-    @MainActor static var current: UsageSourceSelection {
-        let provider = UsageProvider.current
-        return UsageSourceSelection(
-            provider: provider,
-            claudeAccount: provider == .claude ? .current : .default
-        )
-    }
-
-    @MainActor init(monitor: UsageMonitor) {
-        self.init(provider: monitor.provider, claudeAccount: monitor.claudeAccount)
-    }
-
-    init(provider: UsageProvider, claudeAccount: ClaudeAccount) {
-        self.provider = provider
-        self.claudeAccount = claudeAccount
     }
 }

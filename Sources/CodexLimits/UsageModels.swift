@@ -149,6 +149,35 @@ struct UsageWindow: Codable, Equatable, Sendable {
     let remainingPercent: Double
     let resetsAt: Date
     let durationMinutes: Int
+    /// False when the provider reports a fresh window whose countdown hasn't started yet.
+    let hasResetTime: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case remainingPercent
+        case resetsAt
+        case durationMinutes
+        case hasResetTime
+    }
+
+    init(
+        remainingPercent: Double,
+        resetsAt: Date,
+        durationMinutes: Int,
+        hasResetTime: Bool = true
+    ) {
+        self.remainingPercent = remainingPercent
+        self.resetsAt = resetsAt
+        self.durationMinutes = durationMinutes
+        self.hasResetTime = hasResetTime
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        remainingPercent = try container.decode(Double.self, forKey: .remainingPercent)
+        resetsAt = try container.decode(Date.self, forKey: .resetsAt)
+        durationMinutes = try container.decode(Int.self, forKey: .durationMinutes)
+        hasResetTime = try container.decodeIfPresent(Bool.self, forKey: .hasResetTime) ?? true
+    }
 
     var startsAt: Date {
         resetsAt.addingTimeInterval(-Double(durationMinutes) * 60)

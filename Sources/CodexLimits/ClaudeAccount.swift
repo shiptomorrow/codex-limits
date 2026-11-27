@@ -115,22 +115,10 @@ struct ClaudeAccountOption: Hashable, Identifiable, Sendable {
             accounts.append((account, details, folder.lastPathComponent))
         }
 
-        // Accounts are named after their plan; the email's local part tells apart two on the same plan.
-        let plans = accounts.map { $0.details?.planName }
-        return accounts.enumerated().map { index, entry in
+        // Accounts are named after their plan only; the email stays in the tooltip.
+        return accounts.map { entry in
             let email = entry.details?.email
-            let name = email?.split(separator: "@").first.map(String.init)
-            let label: String
-            switch (plans[index], name) {
-            case let (plan?, name?) where plans.filter({ $0 == plan }).count > 1:
-                label = "\(plan) (\(name))"
-            case let (plan?, _):
-                label = plan
-            case let (nil, name?):
-                label = name
-            case (nil, nil):
-                label = entry.folder
-            }
+            let label = entry.details?.planName ?? entry.folder
             return ClaudeAccountOption(account: entry.account, label: label, email: email)
         }
     }

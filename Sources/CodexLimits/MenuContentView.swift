@@ -2742,18 +2742,28 @@ private struct UsageSourceSegmentedControl: NSViewRepresentable {
         control.target = context.coordinator
         control.action = #selector(Coordinator.selectionChanged(_:))
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return control
     }
 
     func updateNSView(_ control: PressSegmentedControl, context: Context) {
         context.coordinator.parent = self
-        control.controlSize = options.count >= 4 ? .small : .regular
         control.segmentCount = options.count
         for (index, option) in options.enumerated() {
             control.setLabel(option.label, forSegment: index)
             control.setToolTip(option.help, forSegment: index)
         }
         control.selectedSegment = options.firstIndex { $0.selection == selection } ?? -1
+    }
+
+    /// Takes exactly the offered width, so long labels shrink and truncate instead of widening the popover.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView control: PressSegmentedControl, context: Context) -> CGSize? {
+        let width = proposal.width ?? control.intrinsicContentSize.width
+        control.controlSize = .regular
+        if control.intrinsicContentSize.width > width {
+            control.controlSize = .small
+        }
+        return CGSize(width: width, height: control.intrinsicContentSize.height)
     }
 
     func makeCoordinator() -> Coordinator {

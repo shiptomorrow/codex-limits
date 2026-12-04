@@ -113,7 +113,7 @@ struct UsageSourceOption: Hashable, Identifiable, Sendable {
         options.append(UsageSourceOption(
             selection: UsageSourceSelection(provider: .antigravity),
             label: UsageProvider.antigravity.displayName,
-            help: "T3 Code cache (~/.t3/caches/antigravity.json)"
+            help: "Antigravity running in T3 Code"
         ))
         options.append(UsageSourceOption(
             selection: UsageSourceSelection(provider: .codex),

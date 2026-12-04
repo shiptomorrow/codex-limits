@@ -8,6 +8,7 @@ enum AntigravityClientError: LocalizedError, Equatable {
     case usageUnavailable
     case invalidCache
     case mainLimitMissing
+    case languageServerNotRunning
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum AntigravityClientError: LocalizedError, Equatable {
             "Antigravity is not signed in in T3 Code."
         case .usageNotCached:
             "T3 Code hasn’t cached Antigravity usage yet. Wait for T3 Code to refresh, then try again."
+        case .languageServerNotRunning:
+            "Antigravity isn’t running in T3 Code. Open an Antigravity thread in T3 Code, then refresh."
         case .usageUnavailable:
             "T3 Code reported Antigravity usage as unavailable."
         case .invalidCache:
@@ -29,8 +32,9 @@ enum AntigravityClientError: LocalizedError, Equatable {
     }
 }
 
-/// Reads Antigravity usage limits from T3 Code's local provider cache (`~/.t3/caches/antigravity.json`).
-/// Never makes network requests or spawns external processes so it never overlaps with T3 Code's polling.
+/// Reads Antigravity usage limits from the Antigravity language server that T3 Code runs locally,
+/// falling back to T3 Code's provider cache (`~/.t3/caches/antigravity.json`) for older T3 builds.
+/// Only talks to 127.0.0.1 and never reads Antigravity's credentials or spawns processes.
 @MainActor
 final class AntigravityClient: UsageClient {
     nonisolated static var defaultCacheURL: URL {
@@ -45,23 +49,35 @@ final class AntigravityClient: UsageClient {
     }
 
     private let cacheURL: URL
+    private let languageServer: AntigravityLanguageServer
     private let now: () -> Date
 
     var retryAt: Date? { nil }
 
     init(
         cacheURL: URL = AntigravityClient.defaultCacheURL,
+        languageServer: AntigravityLanguageServer = AntigravityLanguageServer(),
         now: @escaping () -> Date = { Date() }
     ) {
         self.cacheURL = cacheURL
+        self.languageServer = languageServer
         self.now = now
     }
 
     func fetch() async throws -> UsageSnapshot {
         let url = cacheURL
+        let server = languageServer
         let currentDate = now()
         return try await Task.detached(priority: .utility) {
-            try Self.readCache(at: url, now: currentDate)
+            if let windows = await server.fetchWindows() {
+                return try Self.makeSnapshot(windows: windows, observedAt: currentDate)
+            }
+            do {
+                return try Self.readCache(at: url, now: currentDate)
+            } catch AntigravityClientError.usageNotCached, AntigravityClientError.cacheNotFound {
+                // Current T3 Code builds no longer cache usage, so the live server is the only source.
+                throw AntigravityClientError.languageServerNotRunning
+            }
         }.value
     }
 
@@ -130,6 +146,13 @@ final class AntigravityClient: UsageClient {
             .first
             .map { min($0, now) } ?? now
 
+        return try makeSnapshot(windows: rawWindows, observedAt: observedAt)
+    }
+
+    nonisolated static func makeSnapshot(
+        windows rawWindows: [WindowPayload],
+        observedAt: Date
+    ) throws -> UsageSnapshot {
         let parsed = rawWindows.compactMap { entry -> ParsedWindow? in
             guard let duration = durationMinutes(for: entry),
                   entry.usedPercent.isFinite else { return nil }
@@ -230,7 +253,7 @@ final class AntigravityClient: UsageClient {
         let reason: String?
     }
 
-    private struct WindowPayload: Decodable {
+    struct WindowPayload: Decodable, Equatable, Sendable {
         let id: String
         let label: String?
         let kind: String?

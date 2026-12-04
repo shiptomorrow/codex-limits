@@ -237,4 +237,70 @@ final class AntigravityClientTests: XCTestCase {
             XCTAssertEqual(UsageSourceSelection(id: option.id), option.selection)
         }
     }
+
+    func testDecodesLanguageServerQuotaSummary() throws {
+        let data = Data(#"""
+        {"response":{"groups":[
+          {"displayName":"Gemini Models","buckets":[
+            {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.20239572,"resetTime":"2026-12-03T19:00:29Z"},
+            {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.9197639,"resetTime":"2026-11-28T02:01:56Z"}
+          ]},
+          {"displayName":"Claude and GPT models","buckets":[
+            {"bucketId":"3p-weekly","window":"weekly","remainingFraction":1},
+            {"bucketId":"3p-5h","window":"5h","remainingFraction":1},
+            {"bucketId":"3p-off","window":"5h","remainingFraction":0.5,"disabled":true}
+          ]}
+        ]}}
+        """#.utf8)
+
+        let windows = try AntigravityLanguageServer.decodeQuotaSummary(data)
+        XCTAssertEqual(windows.map(\.id), ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"])
+        XCTAssertEqual(windows[1].label, "Gemini · 5-hour")
+        XCTAssertEqual(windows[1].kind, "session")
+        XCTAssertEqual(windows[1].windowDurationMins, 300)
+        XCTAssertEqual(windows[2].label, "Claude & GPT (shared) · Weekly")
+
+        let now = try XCTUnwrap(AntigravityClient.parseTimestamp("2026-11-27T21:45:00Z"))
+        let snapshot = try AntigravityClient.makeSnapshot(windows: windows, observedAt: now)
+        XCTAssertEqual(snapshot.mainLimit.window.durationMinutes, 10_080)
+        XCTAssertEqual(snapshot.mainLimit.window.remainingPercent, 20.239572, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.fetchedAt, now)
+        XCTAssertEqual(snapshot.otherLimits.count, 3)
+    }
+
+    func testParsesLanguageServerLogs() {
+        XCTAssertEqual(AntigravityLanguageServer.processID(fromLogName: "acp-server-20261127_233209-79690.log"), 79690)
+        XCTAssertNil(AntigravityLanguageServer.processID(fromLogName: "other-79690.log"))
+        XCTAssertNil(AntigravityLanguageServer.processID(fromLogName: "acp-server-20261127_233209-x.log"))
+
+        let log = """
+        I1127 23:32:09.337657      67 server.go:1313] Language server will attempt to listen on host localhost
+        I1127 23:32:09.338503      67 server.go:1328] Language server listening on random port at 58437 for HTTPS (gRPC)
+        I1127 23:32:09.338774      67 server.go:1336] Language server listening on random port at 58438 for HTTP
+        """
+        XCTAssertEqual(AntigravityLanguageServer.httpPort(inLog: log), 58438)
+    }
+
+    func testDiscoversPortsOnlyForRunningProcesses() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("antigravity-ls-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let logs = root.appendingPathComponent("profile/antigravity-acp/log", isDirectory: true)
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        func writeLog(pid: Int32, port: Int, age: TimeInterval) throws {
+            let url = logs.appendingPathComponent("acp-server-20261127_000000-\(pid).log")
+            try "x] Language server listening on random port at \(port) for HTTP\n"
+                .write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-age)],
+                ofItemAtPath: url.path
+            )
+        }
+        try writeLog(pid: 100, port: 5001, age: 300)
+        try writeLog(pid: 200, port: 5002, age: 10)
+        try writeLog(pid: 300, port: 5003, age: 1)
+
+        let server = AntigravityLanguageServer(profilesURL: root) { $0 != 300 }
+        XCTAssertEqual(server.discoverPorts(), [5002, 5001])
+    }
 }

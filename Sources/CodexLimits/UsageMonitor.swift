@@ -56,7 +56,7 @@ final class UsageMonitor: ObservableObject {
     /// Always the default account for Codex.
     let claudeAccount: ClaudeAccount
     /// SSH hosts are signed in to the default account, so server logging and remote
-    /// sessions only apply to it. Antigravity reads T3 Code's local cache only.
+    /// sessions only apply to it. Antigravity is read from T3 Code on this Mac only.
     var usesServers: Bool { provider != .antigravity && claudeAccount.isDefault }
     private let stateKey: String
     private let historySyncBookmarkKey: String

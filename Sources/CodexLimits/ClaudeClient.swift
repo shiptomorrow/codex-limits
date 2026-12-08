@@ -101,6 +101,8 @@ final class ClaudeClient: UsageClient {
     private let now: () -> Date
     private var credentials: ClaudeCredentials?
     private var lastSnapshot: UsageSnapshot?
+    /// When `lastSnapshot`'s data was read, so a newer Claude Code cache can replace it.
+    private var lastSnapshotReadAt: Date?
     /// Request timing outlives the client, so switching accounts or restarting
     /// the app doesn't send a request the rate limit would refuse.
     private var lastRequestAt: Date? { didSet { saveRequestState() } }
@@ -119,6 +121,7 @@ final class ClaudeClient: UsageClient {
     ) {
         self.account = account
         self.lastSnapshot = lastSnapshot
+        self.lastSnapshotReadAt = lastSnapshot?.fetchedAt
         if let data = UserDefaults.standard.data(forKey: account.storageKey(Self.requestStateKey)),
            let state = try? JSONDecoder().decode(RequestState.self, from: data) {
             lastRequestAt = state.lastRequestAt
@@ -145,6 +148,12 @@ final class ClaudeClient: UsageClient {
 
     private func fetchUsage(cached: (fetchedAt: Date, snapshot: UsageSnapshot)?) async throws -> UsageSnapshot {
         let currentDate = now()
+        // While our own requests are rate limited, Claude Code keeps refreshing its cache;
+        // fall back to that reading whenever it is newer than the one we hold.
+        if let cached, cached.fetchedAt > (lastSnapshotReadAt ?? .distantPast) {
+            lastSnapshot = cached.snapshot
+            lastSnapshotReadAt = cached.fetchedAt
+        }
         if let cached,
            currentDate.timeIntervalSince(cached.fetchedAt) < Self.minimumFetchInterval,
            lastRequestAt.map({ cached.fetchedAt > $0 }) ?? true {
@@ -208,6 +217,7 @@ final class ClaudeClient: UsageClient {
                     fetchedAt: now()
                 )
                 lastSnapshot = snapshot
+                lastSnapshotReadAt = snapshot.fetchedAt
                 return snapshot
             case 401, 403:
                 if attempt == 0 { continue }

@@ -54,6 +54,32 @@ final class UsageWindowValidationTests: XCTestCase {
         XCTAssertEqual(filtered.map(\.remainingPercent), [25])
     }
 
+    func testAcceptsLimitResetRefillThatHolds() {
+        let reset = Date(timeIntervalSince1970: 2_000_000)
+        let samples = [
+            UsageSample(observedAt: Date(timeIntervalSince1970: 1), remainingPercent: 16, resetsAt: reset),
+            UsageSample(observedAt: Date(timeIntervalSince1970: 100), remainingPercent: 100, resetsAt: reset),
+            UsageSample(observedAt: Date(timeIntervalSince1970: 400), remainingPercent: 100, resetsAt: reset)
+        ]
+
+        let filtered = UsageReadingValidation.removingImplausibleIncreases(from: samples)
+
+        XCTAssertEqual(filtered.map(\.remainingPercent), [16, 100, 100])
+    }
+
+    func testKeepsLimitResetRefillPendingUntilItHolds() {
+        let reset = Date(timeIntervalSince1970: 2_000_000)
+        let samples = [
+            UsageSample(observedAt: Date(timeIntervalSince1970: 1), remainingPercent: 16, resetsAt: reset),
+            UsageSample(observedAt: Date(timeIntervalSince1970: 100), remainingPercent: 100, resetsAt: reset),
+            UsageSample(observedAt: Date(timeIntervalSince1970: 200), remainingPercent: 100, resetsAt: reset)
+        ]
+
+        let filtered = UsageReadingValidation.removingImplausibleIncreases(from: samples)
+
+        XCTAssertEqual(filtered.map(\.remainingPercent), [16])
+    }
+
     func testAcceptsIncreaseImmediatelyAfterWindowReset() {
         let previousReset = Date(timeIntervalSince1970: 2_000_000)
         let samples = [

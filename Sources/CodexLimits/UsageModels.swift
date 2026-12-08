@@ -228,6 +228,17 @@ struct HistoricalUsageWindow: Equatable, Sendable {
 enum UsageReadingValidation {
     static let resetTolerance: TimeInterval = 5 * 60
     static let confirmationMaximumDecrease = 2.0
+    /// A redeemed limit reset refills the window without moving its reset time, so with
+    /// no usage afterwards no small decrease ever confirms it. A refill to nearly full that
+    /// holds this long is accepted as a reset.
+    static let limitResetMinimumRemaining = 99.0
+    static let limitResetConfirmationInterval: TimeInterval = 5 * 60
+
+    static func isSustainedLimitReset(_ readings: [UsageSample]) -> Bool {
+        guard let first = readings.first, let last = readings.last else { return false }
+        return readings.allSatisfy { $0.remainingPercent >= limitResetMinimumRemaining }
+            && last.observedAt.timeIntervalSince(first.observedAt) >= limitResetConfirmationInterval
+    }
 
     static func removingImplausibleIncreases(from samples: [UsageSample]) -> [UsageSample] {
         var accepted: [UsageSample] = []
@@ -272,6 +283,10 @@ enum UsageReadingValidation {
                 pendingIncrease = [sample]
             } else {
                 pendingIncrease.append(sample)
+                if isSustainedLimitReset(pendingIncrease) {
+                    accepted.append(contentsOf: pendingIncrease)
+                    pendingIncrease.removeAll()
+                }
             }
         }
         return accepted

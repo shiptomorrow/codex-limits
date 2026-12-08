@@ -100,6 +100,8 @@ final class ClaudeClient: UsageClient {
     private let session: URLSession
     private let now: () -> Date
     private var credentials: ClaudeCredentials?
+    /// The plan last read from Claude Code's config, kept when a later read fails.
+    private var configPlanType: String?
     private var lastSnapshot: UsageSnapshot?
     /// When `lastSnapshot`'s data was read, so a newer Claude Code cache can replace it.
     private var lastSnapshotReadAt: Date?
@@ -141,7 +143,18 @@ final class ClaudeClient: UsageClient {
 
     func fetch() async throws -> UsageSnapshot {
         let local = await localCaches()
-        let snapshot = try await fetchUsage(cached: local.usage)
+        if let planType = local.configPlanType { configPlanType = planType }
+        var snapshot = try await fetchUsage(cached: local.usage)
+        // The snapshot's plan comes from the credentials, which may have just been reloaded.
+        if let planType = ClaudeAccountOption.preferredPlanType(
+            config: configPlanType,
+            credentials: snapshot.planType
+        ), planType != snapshot.planType {
+            snapshot = snapshot.withPlan(PlanIdentity(
+                id: planType,
+                name: UsageSnapshot.subscriptionName(forPlanType: planType) ?? planType
+            ))
+        }
         guard let resets = local.resets else { return snapshot }
         return snapshot.withResets(count: resets.resetsLeft, nextExpiration: resets.nextExpiration)
     }
@@ -355,18 +368,20 @@ final class ClaudeClient: UsageClient {
     /// come from the Claude desktop app's cache, keyed by the organization named there.
     private func localCaches() async -> (
         usage: (fetchedAt: Date, snapshot: UsageSnapshot)?,
-        resets: ClaudeResetGrants?
+        resets: ClaudeResetGrants?,
+        configPlanType: String?
     ) {
-        let planType = (try? await currentCredentials(forceReload: false))?.planType
+        let credentialsPlanType = (try? await currentCredentials(forceReload: false))?.planType
         let currentDate = now()
         let file = account.configFile
         return await Task.detached(priority: .utility) {
-            guard let data = try? Data(contentsOf: file) else { return (nil, nil) }
-            let organization = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
-                .flatMap { $0["oauthAccount"] as? [String: Any] }?["organizationUuid"] as? String
+            guard let data = try? Data(contentsOf: file) else { return (nil, nil, nil) }
+            let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let organization = (config?["oauthAccount"] as? [String: Any])?["organizationUuid"] as? String
             return (
-                Self.cachedUsage(fromClaudeCodeConfig: data, planType: planType),
-                organization.flatMap { ClaudeResetCache.read(organizationUUID: $0, now: currentDate) }
+                Self.cachedUsage(fromClaudeCodeConfig: data, planType: credentialsPlanType),
+                organization.flatMap { ClaudeResetCache.read(organizationUUID: $0, now: currentDate) },
+                config.flatMap(ClaudeAccountOption.planType(inConfig:))
             )
         }.value
     }

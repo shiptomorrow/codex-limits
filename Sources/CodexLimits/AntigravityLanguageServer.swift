@@ -7,6 +7,7 @@ import Foundation
 /// `antigravity-acp/log` directory, including the random localhost port it serves plain HTTP on.
 /// The server answers `RetrieveUserQuotaSummary` with the same data Antigravity shows itself,
 /// using its own sign-in, so this never touches Google credentials or Google's endpoints.
+/// `GetUserStatus` likewise reports the account's Google AI tier.
 struct AntigravityLanguageServer: Sendable {
     nonisolated static var defaultProfilesURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -17,6 +18,7 @@ struct AntigravityLanguageServer: Sendable {
     }
 
     static let quotaPath = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+    static let userStatusPath = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
     private static let maxLogFilesPerProfile = 20
     private static let logHeaderBytes = 64 * 1024
 
@@ -33,6 +35,25 @@ struct AntigravityLanguageServer: Sendable {
 
     /// Returns usage windows from the first running server that answers, or nil when none does.
     func fetchWindows() async -> [AntigravityClient.WindowPayload]? {
+        await firstAnswer(path: Self.quotaPath, request: "quota") { data in
+            let windows = try Self.decodeQuotaSummary(data)
+            return windows.isEmpty ? nil : windows
+        }
+    }
+
+    /// Returns the account's Google AI tier from the first running server that reports one.
+    func fetchUserTier() async -> PlanIdentity? {
+        await firstAnswer(path: Self.userStatusPath, request: "user status") { data in
+            try Self.decodeUserTier(data)
+        }
+    }
+
+    /// Posts an empty Connect request to each running server, newest first, until `decode` returns a value.
+    private func firstAnswer<Value>(
+        path: String,
+        request requestName: String,
+        decode: (Data) throws -> Value?
+    ) async -> Value? {
         let ports = discoverPorts()
         guard !ports.isEmpty else { return nil }
 
@@ -44,7 +65,7 @@ struct AntigravityLanguageServer: Sendable {
         defer { session.finishTasksAndInvalidate() }
 
         for port in ports {
-            guard let url = URL(string: "http://127.0.0.1:\(port)\(Self.quotaPath)") else { continue }
+            guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { continue }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -55,16 +76,15 @@ struct AntigravityLanguageServer: Sendable {
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                     let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                     CodexDiagnostics.record(
-                        "Antigravity language server rejected the quota request",
+                        "Antigravity language server rejected the \(requestName) request",
                         details: "Port: \(port)\nStatus: \(status)\nBody: \(String(decoding: data.prefix(2_000), as: UTF8.self))"
                     )
                     continue
                 }
-                let windows = try Self.decodeQuotaSummary(data)
-                if !windows.isEmpty { return windows }
+                if let value = try decode(data) { return value }
             } catch {
                 CodexDiagnostics.record(
-                    "Could not read Antigravity quota from the language server",
+                    "Could not read Antigravity \(requestName) from the language server",
                     details: "Port: \(port)\nError: \(error)"
                 )
             }
@@ -171,6 +191,38 @@ struct AntigravityLanguageServer: Sendable {
         let disabled: Bool?
         let remainingFraction: Double?
         let resetTime: String?
+    }
+
+    private struct UserStatusEnvelope: Decodable {
+        let userStatus: UserStatus?
+        let response: UserStatusResponse?
+    }
+
+    private struct UserStatusResponse: Decodable {
+        let userStatus: UserStatus?
+    }
+
+    private struct UserStatus: Decodable {
+        let userTier: UserTier?
+    }
+
+    private struct UserTier: Decodable {
+        let id: String?
+        let name: String?
+    }
+
+    /// Reads `userStatus.userTier`, such as `g1-ultra-tier` named "Google AI Ultra". The
+    /// `planStatus.planInfo` next to it is a legacy IDE plan that reads "Pro" on every tier.
+    static func decodeUserTier(_ data: Data) throws -> PlanIdentity? {
+        let envelope = try JSONDecoder().decode(UserStatusEnvelope.self, from: data)
+        guard let tier = (envelope.userStatus ?? envelope.response?.userStatus)?.userTier else {
+            return nil
+        }
+        let id = tier.id?.trimmingCharacters(in: .whitespaces).nonEmpty
+        guard let name = tier.name?.trimmingCharacters(in: .whitespaces).nonEmpty ?? id else {
+            return nil
+        }
+        return PlanIdentity(id: id, name: name)
     }
 
     /// Converts a quota summary into the window shape T3 Code used to cache.

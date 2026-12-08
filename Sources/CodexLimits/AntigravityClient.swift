@@ -48,17 +48,26 @@ final class AntigravityClient: UsageClient {
         FileManager.default.fileExists(atPath: defaultCacheURL.path)
     }
 
+    /// The tier rarely changes, so it's checked far less often than usage.
+    nonisolated static let tierRefreshInterval: TimeInterval = 10 * 60
+    nonisolated static let tierRetryInterval: TimeInterval = 60
+
     private let cacheURL: URL
     private let languageServer: AntigravityLanguageServer
     private let now: () -> Date
+    private var tier: PlanIdentity?
+    private var nextTierCheckAt: Date?
 
     var retryAt: Date? { nil }
 
+    /// `lastPlan` is the tier from the saved reading, shown until the server reports one.
     init(
         cacheURL: URL = AntigravityClient.defaultCacheURL,
         languageServer: AntigravityLanguageServer = AntigravityLanguageServer(),
+        lastPlan: PlanIdentity? = nil,
         now: @escaping () -> Date = { Date() }
     ) {
+        tier = lastPlan
         self.cacheURL = cacheURL
         self.languageServer = languageServer
         self.now = now
@@ -68,17 +77,29 @@ final class AntigravityClient: UsageClient {
         let url = cacheURL
         let server = languageServer
         let currentDate = now()
-        return try await Task.detached(priority: .utility) {
+        let checksTier = nextTierCheckAt.map { currentDate >= $0 } ?? true
+        let (snapshot, checkedTier, triedTier) = try await Task.detached(priority: .utility) {
             if let windows = await server.fetchWindows() {
-                return try Self.makeSnapshot(windows: windows, observedAt: currentDate)
+                let snapshot = try Self.makeSnapshot(windows: windows, observedAt: currentDate)
+                let tier = checksTier ? await server.fetchUserTier() : nil
+                return (snapshot, tier, checksTier)
             }
             do {
-                return try Self.readCache(at: url, now: currentDate)
+                return (try Self.readCache(at: url, now: currentDate), nil, false)
             } catch AntigravityClientError.usageNotCached, AntigravityClientError.cacheNotFound {
                 // Current T3 Code builds no longer cache usage, so the live server is the only source.
                 throw AntigravityClientError.languageServerNotRunning
             }
         }.value
+
+        if triedTier {
+            if let checkedTier { tier = checkedTier }
+            nextTierCheckAt = currentDate.addingTimeInterval(
+                checkedTier == nil ? Self.tierRetryInterval : Self.tierRefreshInterval
+            )
+        }
+        guard let tier else { return snapshot }
+        return snapshot.withPlan(tier)
     }
 
     func shutdown() {}

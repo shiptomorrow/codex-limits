@@ -50,6 +50,8 @@ final class UsageMonitor: ObservableObject {
     @Published private(set) var syncFolderName: String?
     @Published private(set) var syncErrorMessage: String?
     @Published private(set) var serverUsageLogStatuses: [String: ServerUsageLogStatus] = [:]
+    /// The latest entry in this account's plan log, for showing since when the plan applies.
+    @Published private(set) var latestPlanChange: PlanChange?
 
     private static let historyInstallationIDKey = "historyInstallationID"
     let provider: UsageProvider
@@ -62,6 +64,7 @@ final class UsageMonitor: ObservableObject {
     private let historySyncBookmarkKey: String
     private let history: UsageHistory
     private let weeklyHistory: UsageHistory
+    private let planHistory: PlanHistory
     private let client: any UsageClient
     private let logger = Logger(
         subsystem: "com.github.thrr87.CodexLimits",
@@ -122,7 +125,7 @@ final class UsageMonitor: ObservableObject {
         client = switch provider {
         case .codex: CodexClient()
         case .claude: ClaudeClient(account: claudeAccount, lastSnapshot: fetchedSnapshot)
-        case .antigravity: AntigravityClient()
+        case .antigravity: AntigravityClient(lastPlan: fetchedSnapshot?.planIdentity)
         }
 
         let installationID: String
@@ -141,6 +144,11 @@ final class UsageMonitor: ObservableObject {
             localDirectory: Self.historyDirectory(named: storageKey("WeeklyHistory")),
             installationID: installationID
         )
+        planHistory = PlanHistory(
+            fileURL: Self.historyDirectory(named: storageKey("PlanHistory"))
+                .appendingPathExtension("json")
+        )
+        latestPlanChange = planHistory.latest
         applyLimitWindowSelection()
         recalculate()
 
@@ -567,6 +575,12 @@ final class UsageMonitor: ObservableObject {
             let newSnapshot = try await fetchTask.value
             usageReadFailed = false
             lastUsageReadAt = Date()
+            if let plan = newSnapshot.planIdentity {
+                planHistory.record(plan, at: newSnapshot.fetchedAt)
+                if latestPlanChange != planHistory.latest {
+                    latestPlanChange = planHistory.latest
+                }
+            }
             if let fiveHourWindow = UsageLimitWindow.fiveHour.reading(in: newSnapshot)?.window,
                fiveHourWindow.hasResetTime {
                 let recordedState = await history.record(UsageSample(

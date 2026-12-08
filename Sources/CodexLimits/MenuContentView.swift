@@ -378,7 +378,7 @@ struct MenuContentView: View {
                                 .stroke(.secondary.opacity(0.4), lineWidth: 1)
                         }
                         .fixedSize()
-                        .help("\(monitor.provider.displayName) subscription")
+                        .help(planHelpText())
                         .padding(.trailing, 1.5)
                 }
                 Button {
@@ -586,6 +586,18 @@ struct MenuContentView: View {
         }
         let hours = max(Int((seconds / 3_600).rounded()), 1)
         return "\(hours) \(hours == 1 ? "hour" : "hours")"
+    }
+
+    /// Names the service and, from the plan log, since when this plan applies.
+    private func planHelpText() -> String {
+        let base = "\(monitor.provider.displayName) subscription"
+        guard let change = monitor.latestPlanChange,
+              let plan = monitor.snapshot?.planIdentity,
+              change.matches(plan) else { return base }
+        let date = change.date.formatted(date: .abbreviated, time: .shortened)
+        return change.kind == .firstSeen
+            ? "\(base) · first seen \(date)"
+            : "\(base) · since \(date)"
     }
 
     private func updatedText(_ date: Date, now: Date) -> String {

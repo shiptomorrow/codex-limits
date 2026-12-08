@@ -134,7 +134,8 @@ enum UsageLimitWindow: String, CaseIterable, Identifiable, Sendable {
             emergencyResetCount: snapshot.emergencyResetCount,
             nextEmergencyResetExpiration: snapshot.nextEmergencyResetExpiration,
             fetchedAt: snapshot.fetchedAt,
-            planType: snapshot.planType
+            planType: snapshot.planType,
+            planName: snapshot.planName
         )
     }
 
@@ -390,8 +391,16 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     let nextEmergencyResetExpiration: Date?
     let fetchedAt: Date
     let planType: String?
+    /// The service's own name for the plan, for services whose plan IDs aren't mapped below.
+    var planName: String? = nil
 
-    var subscriptionName: String? { Self.subscriptionName(forPlanType: planType) }
+    var subscriptionName: String? { planName ?? Self.subscriptionName(forPlanType: planType) }
+
+    /// The plan to record in `PlanHistory`, or nil when the service didn't report one.
+    var planIdentity: PlanIdentity? {
+        guard let key = planType ?? planName else { return nil }
+        return PlanIdentity(id: planType, name: subscriptionName ?? key)
+    }
 
     static func subscriptionName(forPlanType planType: String?) -> String? {
         switch planType {
@@ -426,7 +435,22 @@ extension UsageSnapshot {
             emergencyResetCount: emergencyResetCount,
             nextEmergencyResetExpiration: nextEmergencyResetExpiration,
             fetchedAt: date,
-            planType: planType
+            planType: planType,
+            planName: planName
+        )
+    }
+
+    /// The same reading, labelled with a plan the service reports separately from usage.
+    func withPlan(_ plan: PlanIdentity) -> UsageSnapshot {
+        UsageSnapshot(
+            mainLimit: mainLimit,
+            otherLimits: otherLimits,
+            tokenHistory: tokenHistory,
+            emergencyResetCount: emergencyResetCount,
+            nextEmergencyResetExpiration: nextEmergencyResetExpiration,
+            fetchedAt: fetchedAt,
+            planType: plan.id,
+            planName: plan.name
         )
     }
 
@@ -438,7 +462,8 @@ extension UsageSnapshot {
             emergencyResetCount: count,
             nextEmergencyResetExpiration: nextExpiration,
             fetchedAt: fetchedAt,
-            planType: planType
+            planType: planType,
+            planName: planName
         )
     }
 }

@@ -147,9 +147,44 @@ struct ClaudeAccountOption: Hashable, Identifiable, Sendable {
     /// Claude Code records the plan as a rate limit tier such as `default_claude_max_20x`,
     /// and the organization type such as `claude_max`.
     static func planName(rateLimitTier: String?, organizationType: String?) -> String? {
+        UsageSnapshot.subscriptionName(
+            forPlanType: planType(rateLimitTier: rateLimitTier, organizationType: organizationType)
+        )
+    }
+
+    /// The most specific known plan ID, such as `claude_max_20x`, or nil when neither is known.
+    static func planType(rateLimitTier: String?, organizationType: String?) -> String? {
         let tier = rateLimitTier.map { $0.hasPrefix("default_") ? String($0.dropFirst(8)) : $0 }
-        return UsageSnapshot.subscriptionName(forPlanType: tier)
-            ?? UsageSnapshot.subscriptionName(forPlanType: organizationType)
+        if let tier, UsageSnapshot.subscriptionName(forPlanType: tier) != nil { return tier }
+        // Tiers that don't map exactly still name the Max size, as the OAuth credentials do.
+        if organizationType == "claude_max", let size = tier?.lowercased() {
+            if size.contains("20x") { return "claude_max_20x" }
+            if size.contains("5x") { return "claude_max_5x" }
+        }
+        return organizationType.flatMap {
+            UsageSnapshot.subscriptionName(forPlanType: $0) != nil ? $0 : nil
+        }
+    }
+
+    /// Picks the config's plan, which Claude Code keeps current, unless it only says
+    /// `claude_max` and the credentials name the Max size.
+    static func preferredPlanType(config: String?, credentials: String?) -> String? {
+        guard let config else { return credentials }
+        if config == "claude_max", let credentials, credentials.hasPrefix("claude_max_") {
+            return credentials
+        }
+        return config
+    }
+
+    /// The plan in Claude Code's config, which it refreshes from the account. The OAuth
+    /// credentials keep the plan from sign-in, so they go stale after an upgrade.
+    static func planType(inConfig object: [String: Any]) -> String? {
+        guard let oauth = object["oauthAccount"] as? [String: Any] else { return nil }
+        return planType(
+            rateLimitTier: oauth["organizationRateLimitTier"] as? String
+                ?? oauth["userRateLimitTier"] as? String,
+            organizationType: oauth["organizationType"] as? String
+        )
     }
 }
 

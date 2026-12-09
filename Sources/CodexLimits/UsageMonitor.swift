@@ -163,12 +163,11 @@ final class UsageMonitor: ObservableObject {
         // Antigravity is only readable while T3 Code runs its language server, so a failed
         // read keeps showing the last fetched reading, as the popover does.
         if usageReadFailed, provider != .antigravity || snapshot == nil { return "-%" }
-        guard let remaining = snapshot?.mainLimit.window.remainingPercent else { return "—" }
-        let displayed = UsagePercentageDisplay.value(
-            remainingPercent: remaining,
+        guard let window = snapshot?.mainLimit.window else { return "—" }
+        return UsagePercentageDisplay.menuBarText(
+            for: window,
             showsUsed: UsagePercentageDisplay.showsUsed
         )
-        return "\(Int(displayed.rounded()))%"
     }
 
     var currentWindowSamples: [UsageSample] {

@@ -65,10 +65,7 @@ struct MenuContentView: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 2.5) {
-                    Text(
-                        displayedPercent(snapshot.mainLimit.window.remainingPercent),
-                        format: .number.precision(.fractionLength(0))
-                    )
+                    Text(percentText(snapshot.mainLimit.window))
                     .font(.system(size: 34, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     Text(showsUsedPercentage ? "% used" : "% remaining")
@@ -325,7 +322,7 @@ struct MenuContentView: View {
                             Text(limit.name)
                                 .lineLimit(1)
                             Spacer()
-                            Text("\(Int(displayedPercent(limit.window.remainingPercent).rounded()))%")
+                            Text("\(percentText(limit.window))%")
                                 .monospacedDigit()
                             if limit.window.hasResetTime {
                                 Text(countdownText(until: limit.window.resetsAt, now: context.date))
@@ -577,6 +574,10 @@ struct MenuContentView: View {
             remainingPercent: remainingPercent,
             showsUsed: showsUsedPercentage
         )
+    }
+
+    private func percentText(_ window: UsageWindow) -> String {
+        UsagePercentageDisplay.text(for: window, showsUsed: showsUsedPercentage)
     }
 
     private func durationText(_ seconds: TimeInterval) -> String {
@@ -1815,12 +1816,12 @@ private struct BurnDownChart: View {
 
     private var accessibilityValue: String {
         guard let forecast else {
-            return "The window ended with \(Int(displayedPercent(window.remainingPercent).rounded())) percent \(showsUsedPercentage ? "used" : "remaining")."
+            return "The window ended with \(UsagePercentageDisplay.text(for: window, showsUsed: showsUsedPercentage)) percent \(showsUsedPercentage ? "used" : "remaining")."
         }
         if showsUsedPercentage {
-            return "Now has \(Int(displayedPercent(window.remainingPercent).rounded())) percent used. At reset, the current pace reaches \(Int(displayedPercent(forecast.expectedRemainingAtReset).rounded())) percent used and the historical pace reaches \(Int(displayedPercent(forecast.historicalRemainingAtReset).rounded())) percent used."
+            return "Now has \(UsagePercentageDisplay.text(for: window, showsUsed: true)) percent used. At reset, the current pace reaches \(Int(displayedPercent(forecast.expectedRemainingAtReset).rounded())) percent used and the historical pace reaches \(Int(displayedPercent(forecast.historicalRemainingAtReset).rounded())) percent used."
         }
-        return "Now has \(Int(window.remainingPercent.rounded())) percent remaining. At reset, the current pace leaves \(Int(forecast.expectedRemainingAtReset.rounded())) percent and the historical pace leaves \(Int(forecast.historicalRemainingAtReset.rounded())) percent."
+        return "Now has \(UsagePercentageDisplay.text(for: window, showsUsed: false)) percent remaining. At reset, the current pace leaves \(Int(forecast.expectedRemainingAtReset.rounded())) percent and the historical pace leaves \(Int(forecast.historicalRemainingAtReset.rounded())) percent."
     }
 
     private func displayedPercent(_ remainingPercent: Double) -> Double {

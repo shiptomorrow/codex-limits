@@ -11,6 +11,32 @@ enum UsagePercentageDisplay {
         let remaining = min(max(remainingPercent, 0), 100)
         return showsUsed ? 100 - remaining : remaining
     }
+
+    /// A window's percentage as shown, without the "%" sign. A provider's one-decimal
+    /// reading keeps its decimal while the shown value is above 0 and below
+    /// `decimalsBelow`; 0 and 100 never get one.
+    static func text(
+        for window: UsageWindow,
+        showsUsed: Bool,
+        decimalsBelow limit: Double = 100
+    ) -> String {
+        let displayed = value(remainingPercent: window.displayRemainingPercent, showsUsed: showsUsed)
+        // Decide on the value as it will be printed, so 9.95 can't show as "10.0".
+        let oneDecimal = (displayed * 10).rounded() / 10
+        let showsDecimal = window.preciseRemainingPercent != nil
+            && oneDecimal > 0
+            && oneDecimal < min(limit, 100)
+        return (showsDecimal ? oneDecimal : displayed).formatted(
+            .number
+                .precision(.fractionLength(showsDecimal ? 1 : 0))
+                .locale(Locale(identifier: "en_US"))
+        )
+    }
+
+    /// The menu bar keeps whole numbers, adding a decimal only below 10%.
+    static func menuBarText(for window: UsageWindow, showsUsed: Bool) -> String {
+        "\(text(for: window, showsUsed: showsUsed, decimalsBelow: 10))%"
+    }
 }
 
 enum UsageChartPreferences {
@@ -147,7 +173,11 @@ enum UsageLimitWindow: String, CaseIterable, Identifiable, Sendable {
 }
 
 struct UsageWindow: Codable, Equatable, Sendable {
+    /// The provider's whole-number reading, which history, forecasts and pace use.
     let remainingPercent: Double
+    /// Claude also reports a one-decimal reading; it is only displayed, so the
+    /// whole-number history stays consistent.
+    let preciseRemainingPercent: Double?
     let resetsAt: Date
     let durationMinutes: Int
     /// False when the provider reports a fresh window whose countdown hasn't started yet.
@@ -155,6 +185,7 @@ struct UsageWindow: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case remainingPercent
+        case preciseRemainingPercent
         case resetsAt
         case durationMinutes
         case hasResetTime
@@ -162,11 +193,13 @@ struct UsageWindow: Codable, Equatable, Sendable {
 
     init(
         remainingPercent: Double,
+        preciseRemainingPercent: Double? = nil,
         resetsAt: Date,
         durationMinutes: Int,
         hasResetTime: Bool = true
     ) {
         self.remainingPercent = remainingPercent
+        self.preciseRemainingPercent = preciseRemainingPercent
         self.resetsAt = resetsAt
         self.durationMinutes = durationMinutes
         self.hasResetTime = hasResetTime
@@ -175,6 +208,10 @@ struct UsageWindow: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         remainingPercent = try container.decode(Double.self, forKey: .remainingPercent)
+        preciseRemainingPercent = try container.decodeIfPresent(
+            Double.self,
+            forKey: .preciseRemainingPercent
+        )
         resetsAt = try container.decode(Date.self, forKey: .resetsAt)
         durationMinutes = try container.decode(Int.self, forKey: .durationMinutes)
         hasResetTime = try container.decodeIfPresent(Bool.self, forKey: .hasResetTime) ?? true
@@ -182,6 +219,10 @@ struct UsageWindow: Codable, Equatable, Sendable {
 
     var startsAt: Date {
         resetsAt.addingTimeInterval(-Double(durationMinutes) * 60)
+    }
+
+    var displayRemainingPercent: Double {
+        preciseRemainingPercent ?? remainingPercent
     }
 
 }

@@ -539,6 +539,7 @@ final class ClaudeClient: UsageClient {
             name: "\(scopeName) \(isWeekly ? "weekly" : "session")",
             window: UsageWindow(
                 remainingPercent: min(max(100 - percent, 0), 100),
+                preciseRemainingPercent: preciseRemaining(limit["percent_precise"], used: percent),
                 resetsAt: resetsAt,
                 durationMinutes: isWeekly ? 10_080 : 300
             )
@@ -551,9 +552,20 @@ final class ClaudeClient: UsageClient {
               let resetsAt = (value["resets_at"] as? String).flatMap(date) else { return nil }
         return UsageWindow(
             remainingPercent: min(max(100 - utilization, 0), 100),
+            preciseRemainingPercent: preciseRemaining(value["utilization_precise"], used: utilization),
             resetsAt: resetsAt,
             durationMinutes: durationMinutes
         )
+    }
+
+    /// The usage response pairs each whole-number percentage, rounded up, with a
+    /// one-decimal `_precise` one. The field is undocumented, so a value more than a
+    /// point from the whole number is ignored rather than displayed.
+    nonisolated private static func preciseRemaining(_ value: Any?, used: Double) -> Double? {
+        guard let precise = (value as? NSNumber)?.doubleValue,
+              precise.isFinite,
+              abs(precise - used) < 1 else { return nil }
+        return min(max(100 - precise, 0), 100)
     }
 
     /// Parses reset timestamps, dropping the microseconds the API includes.
